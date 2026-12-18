@@ -34,6 +34,8 @@ export interface SimProfile {
   structureFix: boolean;
   quizWrong: number;
   minutesAgo: number;
+  /** 문장을 거의 바꾸지 않고 연타해 정답 힌트까지 넘어가는 학생 (⚡ 힌트 빠르게 넘김 시연) */
+  rush?: boolean;
 }
 
 /** 샘플 반(2-1) 학생 번호별 시연 시나리오 */
@@ -48,7 +50,7 @@ export const SAMPLE_PROFILES: Record<number, SimProfile> = {
   8: { stop: "quiz", fails: [1, 0], structureFix: true, quizWrong: 0, minutesAgo: 2 },
   9: { stop: "grammar", fails: [2, 3, 0, 1], itemsToDo: 3, structureFix: true, quizWrong: 2, minutesAgo: 1 },
   10: { stop: "structure", fails: [3], structureFix: false, quizWrong: 2, minutesAgo: 6 },
-  11: { stop: "grammar", fails: [3, 2], itemsToDo: 1, structureFix: true, quizWrong: 2, minutesAgo: 2 },
+  11: { stop: "grammar", fails: [3, 2], itemsToDo: 1, structureFix: true, quizWrong: 2, minutesAgo: 2, rush: true },
 };
 
 export function defaultProfile(group: GroupId): SimProfile {
@@ -104,10 +106,27 @@ export function autoFixStructure(text: string, checks: StructureChecks): string 
   return lines.join("\n");
 }
 
-function failingSentence(item: FeedbackItem, sentence: string, k: number, others: string[]): string {
-  if (k % 2 === 0 || item.kind === "hole" || !item.correction) return sentence;
+const FILLERS = ["I think ", "Also, I believe ", "And really, "];
+
+/** 오류는 그대로 둔 채 앞부분만 바꾼 문장 (학생이 엉뚱한 곳을 고친 경우 — 같은 문장 재제출은 앱이 막으므로) */
+function sideEdit(sentence: string, k: number): string {
+  const f = FILLERS.find((x) => sentence.startsWith(x));
+  const base = f ? sentence.slice(f.length) : sentence;
+  const next = FILLERS.filter((x) => x !== f)[Math.floor(k / 2) % (FILLERS.length - 1)];
+  return next + lowerFirst(base);
+}
+
+/** 거의 그대로 다시 내기 (문장 끝에 짧은 낱말 하나만 덧붙임) */
+function tinyEdit(sentence: string, k: number): string {
+  const w = ["so", "ok", "um"][k % 3];
+  return sentence.replace(/\s*([.!?]*)\s*$/, ` ${w}$1`);
+}
+
+function failingSentence(item: FeedbackItem, sentence: string, k: number, others: string[], rush = false): string {
+  if (rush) return tinyEdit(sentence, k);
+  if (k % 2 === 0 || item.kind === "hole" || !item.correction) return sideEdit(sentence, k);
   const span = currentSpan(item, sentence);
-  if (!span.corr) return sentence;
+  if (!span.corr) return sideEdit(sentence, k);
   const d = diffMiddle(span.orig, span.corr);
   for (const v of distractors(item.code as TargetCode, d.right, d.wrong)) {
     const variant = [d.prefix, v, d.suffix].filter(Boolean).join(" ");
@@ -116,7 +135,7 @@ function failingSentence(item: FeedbackItem, sentence: string, k: number, others
     const verdict = classifyAttempt(item, sentence, candidate, others);
     if (!verdict.fixed && verdict.uptake === "partial_repair") return candidate;
   }
-  return sentence;
+  return sideEdit(sentence, k);
 }
 
 function enterGrammarSim(work: Work, analysis: DraftAnalysis, now: string) {
@@ -173,7 +192,7 @@ export function simulateWork(work: Work, profile: SimProfile, now: string, seed:
     const others = items
       .filter((o) => o.id !== item.id && o.segmentIndex === item.segmentIndex && o.status !== "fixed")
       .map((o) => o.original);
-    const attempt = used < target ? failingSentence(item, sentence, used, others) : recastSentence(item, sentence);
+    const attempt = used < target ? failingSentence(item, sentence, used, others, profile.rush) : recastSentence(item, sentence);
     failsUsed.set(item.id, used + 1);
     applyAttempt({ segments, items }, item.id, attempt, lang, now);
     if (item.status !== "active") handled++;

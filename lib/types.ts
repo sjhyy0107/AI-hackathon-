@@ -74,6 +74,8 @@ export interface StructureResult {
   commentKo?: string;
 }
 
+export type AiProvider = "claude" | "gemini";
+
 export interface DraftAnalysis {
   targetErrors: TargetError[];
   holes: Hole[];
@@ -81,6 +83,8 @@ export interface DraftAnalysis {
   structure: StructureResult;
   rubric: RubricScores;
   source: "rule" | "ai";
+  /** source가 "ai"일 때 분석한 AI 제공자 */
+  aiProvider?: AiProvider;
   modalUses: number;
   wordCount: number;
 }
@@ -103,6 +107,8 @@ export interface Attempt {
   uptake: UptakeId;
   afterType: FeedbackTypeId;
   at: string;
+  /** 직전 문장과 비교해 바뀐 글자 수 (sentenceKey 기준) — ⚡ 힌트 빠르게 넘김 판단용 */
+  change?: number;
 }
 
 export interface FeedbackItem {

@@ -663,6 +663,9 @@ mark.focus {
 .stat.alert b {
   color: var(--red);
 }
+.stat.warn b {
+  color: var(--amber);
+}
 .stackbar {
   display: flex;
   height: 22px;

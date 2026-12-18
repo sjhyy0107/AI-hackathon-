@@ -10,6 +10,7 @@ import {
   type TargetCode,
   type UptakeId,
 } from "./ellis-config";
+import { rushedToExplicit } from "./feedback";
 import { bandFor, rubricTotal } from "./rubric";
 import { STRUCTURE_IDS } from "./structure";
 import type { FeedbackItem, Student, Team, Unit, Work } from "./types";
@@ -141,11 +142,14 @@ export interface JourneyStep {
   label: string;
   original: string;
   originalSentence: string;
-  hints: { typeKo: string; typeEn: string; message: string }[];
+  /** 교사용 여정에만 유형 이름이 들어 있습니다 (학생용 studentJourney에서는 제거) */
+  hints: { typeKo?: string; typeEn?: string; message: string }[];
   finalSentence: string;
   status: FeedbackItem["status"];
   uptake?: UptakeId;
   uptakeKo?: string;
+  /** ⚡ 힌트 빠르게 넘김 — 교사용 여정에만 (학생용 studentJourney에서는 제거) */
+  rushed?: boolean;
 }
 
 export interface Journey {
@@ -186,6 +190,7 @@ export function buildJourney(student: Student, work?: Work): Journey {
     status: i.status,
     uptake: i.uptake,
     uptakeKo: i.uptake ? `${UPTAKE[i.uptake].label} (${UPTAKE[i.uptake].ko})` : undefined,
+    rushed: rushedToExplicit(i) || undefined,
   }));
   const st = work?.structure;
   const initiallyMissing = st ? STRUCTURE_IDS.filter((id) => !st.initialChecks[id]) : [];
@@ -210,16 +215,54 @@ export function buildJourney(student: Student, work?: Work): Journey {
   };
 }
 
-/** 발표용 문장: "○○는 ~한 문법적 오류를 범했는데, AI Ellis 선생님한테 ~한 피드백을 받아서 ~하게 고쳤다." */
-export function journeySentence(subject: string, steps: JourneyStep[]): string {
+/** 학생 화면용 여정 — 피드백 유형 이름·uptake 용어 없이 실제 힌트 내용으로만 보여 줍니다 */
+export function studentJourney(student: Student, work?: Work): Journey {
+  const j = buildJourney(student, work);
+  const steps: JourneyStep[] = j.steps.map((s) => ({
+    ...s,
+    hints: s.hints.map((h) => ({ message: h.message })),
+    uptake: undefined,
+    uptakeKo: s.uptake ? UPTAKE[s.uptake].student : undefined,
+    rushed: undefined,
+  }));
+  return { ...j, steps, summary: j.grammarReached ? journeySentence(student.name, steps, { withTypes: false }) : j.summary };
+}
+
+/** 힌트 문장을 발표 문장 안에 인용할 수 있게 한 줄로 줄입니다 */
+function hintQuote(message: string, max = 60): string {
+  const line = (message.split("\n").find((l) => l.trim()) ?? "")
+    .trim()
+    .replace(/"([^"]*)"/g, "‘$1’")
+    .replace(/“/g, "‘")
+    .replace(/”/g, "’");
+  return line.length > max ? `${line.slice(0, max - 1).trimEnd()}…` : line;
+}
+
+/**
+ * 발표용 문장: "○○는 ~한 문법적 오류를 범했는데, AI Ellis 선생님한테 ~한 피드백을 받아서 ~하게 고쳤다."
+ * withTypes=false(학생 화면)이면 유형 이름 대신 실제 힌트 내용을 인용합니다.
+ */
+export function journeySentence(subject: string, steps: JourneyStep[], { withTypes = true }: { withTypes?: boolean } = {}): string {
   const fixed = steps.filter((s) => s.status === "fixed");
   const best = fixed.find((s) => s.kind === "target") ?? fixed[0] ?? steps[0];
   if (!best) return `${subject}은(는) target form(should / must / have to)을 정확하게 사용해서 고칠 오류가 없었다.`;
+  const head = `${subject}은(는) ‘${best.original}’처럼 ${best.label} 오류를 범했는데,`;
+  if (!best.hints.length && best.status === "fixed") {
+    return `${head} AI Ellis 선생님의 힌트를 보기 전에 스스로 “${best.finalSentence}”(으)로 고쳤다.`;
+  }
+  if (!withTypes) {
+    const n = best.hints.length;
+    if (best.status !== "fixed") {
+      return n
+        ? `${head} AI Ellis 선생님한테 힌트 ${n}개를 받았고 선생님과 함께 고치는 중이다.`
+        : `${head} AI Ellis 선생님과 함께 고치는 중이다.`;
+    }
+    const q = hintQuote(best.hints[n - 1].message);
+    const got = n === 1 ? `“${q}”라는 힌트를 받아서` : `힌트 ${n}개를 받았고, 마지막 힌트 “${q}”를 보고`;
+    return `${head} AI Ellis 선생님한테 ${got} “${best.finalSentence}”(으)로 고쳤다.`;
+  }
   // "메타언어적 피드백 피드백"처럼 겹치지 않도록 마지막 '피드백'은 한 번만 씁니다.
   const types = best.hints.map((h) => h.typeKo).join(" → ").replace(/\s*피드백$/, "");
-  if (best.status !== "fixed") {
-    return `${subject}은(는) ‘${best.original}’처럼 ${best.label} 오류를 범했는데, AI Ellis 선생님한테 ${types || "힌트"} 피드백을 받았고 선생님과 함께 고치는 중이다.`;
-  }
-  if (!types) return `${subject}은(는) ‘${best.original}’처럼 ${best.label} 오류를 범했는데, AI Ellis 선생님의 힌트를 보기 전에 스스로 “${best.finalSentence}”(으)로 고쳤다.`;
-  return `${subject}은(는) ‘${best.original}’처럼 ${best.label} 오류를 범했는데, AI Ellis 선생님한테 ${types} 피드백을 받아서 “${best.finalSentence}”(으)로 고쳤다.`;
+  if (best.status !== "fixed") return `${head} AI Ellis 선생님한테 ${types || "힌트"} 피드백을 받았고 선생님과 함께 고치는 중이다.`;
+  return `${head} AI Ellis 선생님한테 ${types} 피드백을 받아서 “${best.finalSentence}”(으)로 고쳤다.`;
 }

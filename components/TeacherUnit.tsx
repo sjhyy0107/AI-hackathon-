@@ -97,7 +97,7 @@ export default function TeacherUnit({ unitId, initialTab }: { unitId: string; in
       await act({ action: "suggest" });
       return;
     }
-    // Claude 사용 시: 학생별로 나눠 요청해 서버 시간 제한을 피하고 진행 상황을 보여 줍니다
+    // AI 모드: 학생별로 나눠 요청해 서버 시간 제한을 피하고 진행 상황을 보여 줍니다
     const targets = data.scoring.filter((r) => r.draft && !r.suggested);
     setBusy(true);
     try {
@@ -193,7 +193,7 @@ function ScoringTab({ data, act, busy, suggestAll }: { data: UnitData; act: Act;
         </p>
         <div className="row" style={{ marginBottom: "0.7rem" }}>
           <button className="btn sky" disabled={busy || unsuggested === 0} onClick={() => void suggestAll()}>
-            {data.info.ai ? "🤖 Claude 점수 초안" : "📏 점수 초안 (규칙 기반)"} {unsuggested > 0 && `(${unsuggested}명)`}
+            {data.info.ai ? `🤖 ${data.info.providerLabel ?? "AI"} 점수 초안` : "📏 점수 초안 (규칙 기반)"} {unsuggested > 0 && `(${unsuggested}명)`}
           </button>
           <button className="btn primary" disabled={busy || pendingApply === 0} onClick={() => void act({ action: "applySuggestions" })}>
             ✅ 초안 일괄 확정 {pendingApply > 0 && `(${pendingApply}명)`}
@@ -439,7 +439,7 @@ function DraftDetail({ row, meta, act, busy }: { row: Row; meta: Meta; act: Act;
         ) : (
           <div className="stack">
             <div className="row">
-              <span className="chip">{sug.source === "ai" ? "🤖 Claude 분석" : "📏 규칙 기반 분석"}</span>
+              <span className="chip">{sug.source === "ai" ? `🤖 ${sug.aiLabel ?? "AI"} 분석` : "📏 규칙 기반 분석"}</span>
               <span className="chip">
                 초안 {sug.total}점 → {sug.band}
               </span>
@@ -508,7 +508,7 @@ function DraftDetail({ row, meta, act, busy }: { row: Row; meta: Meta; act: Act;
 
 /* ============================ 순회지도 대시보드 ============================ */
 
-type Filter = "all" | "help" | "active" | "done" | GroupId;
+type Filter = "all" | "help" | "rushed" | "active" | "done" | GroupId;
 
 function LadderView({ ladder, at }: { ladder: Meta["groups"][number]["ladder"]; at: number }) {
   return (
@@ -545,6 +545,21 @@ function StudentCard({ r, meta, now }: { r: DashRow; meta: Meta; now: number }) 
           {r.needHelp.map((h, i) => (
             <div key={i} className="tiny">
               {h.label}: “{h.sentence}”
+            </div>
+          ))}
+        </div>
+      )}
+
+      {r.rushed.length > 0 && (
+        <div
+          className="small"
+          style={{ color: "var(--amber)", marginTop: "0.4rem" }}
+          title={`정답 힌트 바로 앞의 고쳐 쓰기 ${meta.hintRush.minStreak}번이 모두 힌트를 받은 뒤 ${meta.hintRush.fastSeconds}초 안에, 글자 ${meta.hintRush.maxChange}개 이하만 바꿔 제출됨`}
+        >
+          ⚡ <b>힌트 빠르게 넘김</b>
+          {r.rushed.map((h, i) => (
+            <div key={i} className="tiny">
+              {h.label}: “{h.original}”
             </div>
           ))}
         </div>
@@ -610,6 +625,7 @@ function DashboardTab({ data, act, busy, updatedAt }: { data: UnitData; act: Act
   const shown = rows.filter((r) => {
     if (filter === "all") return true;
     if (filter === "help") return r.needHelp.length > 0;
+    if (filter === "rushed") return r.rushed.length > 0;
     if (filter === "active") return r.phase && r.phase !== "done";
     if (filter === "done") return r.phase === "done";
     return r.group === filter;
@@ -651,6 +667,13 @@ function DashboardTab({ data, act, busy, updatedAt }: { data: UnitData; act: Act
         <div className={`stat${summary.needHelp ? " alert" : ""}`}>
           <b>{summary.needHelp}</b>
           <span>🙋 도움 필요</span>
+        </div>
+        <div
+          className={`stat${summary.rushed ? " warn" : ""}`}
+          title="문장을 거의 바꾸지 않고 빠르게 연속 제출해 정답(Recast) 힌트까지 넘어간 학생 수"
+        >
+          <b>{summary.rushed}</b>
+          <span>⚡ 힌트 빠르게 넘김</span>
         </div>
       </div>
 
@@ -746,6 +769,7 @@ function DashboardTab({ data, act, busy, updatedAt }: { data: UnitData; act: Act
         <select className="compact" value={filter} onChange={(e) => setFilter(e.target.value as Filter)}>
           <option value="all">전체</option>
           <option value="help">🙋 도움 필요</option>
+          <option value="rushed">⚡ 힌트 빠르게 넘김</option>
           <option value="active">진행 중</option>
           <option value="done">완료</option>
           {meta.groups.map((g) => (
@@ -840,7 +864,7 @@ function TeamsTab({ data, act, busy, unitId }: { data: UnitData; act: Act; busy:
           </div>
           <div className="cards">
             {t.members.map((m) => (
-              <JourneyCard key={m.studentId} journey={m} presenter={m.studentId === t.presenterId} />
+              <JourneyCard key={m.studentId} journey={m} presenter={m.studentId === t.presenterId} showRush />
             ))}
           </div>
         </div>

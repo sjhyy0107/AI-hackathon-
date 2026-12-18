@@ -3,6 +3,7 @@ import {
   GROUP_BANDS,
   GROUP_ORDER,
   GROUPS,
+  HINT_RUSH,
   LETTER_STRUCTURE,
   REGROUP,
   RUBRIC,
@@ -16,7 +17,7 @@ import {
   type Lang,
   type UptakeId,
 } from "./ellis-config";
-import { aiConfirmFix, aiEnabled, aiModel, analyzeText } from "./ai";
+import { aiConfirmFix, aiEnabled, aiModel, aiProvider, aiProviderLabel, analyzeText } from "./ai";
 import { teacherPasscodeRequired, usingDemoSecret } from "./auth";
 import {
   activateNext,
@@ -27,18 +28,20 @@ import {
   grammarComplete,
   joinSegments,
   pick,
+  resubmitBlock,
   reviseStructure,
+  rushedToExplicit,
   startStructure,
   structureView,
 } from "./feedback";
-import { buildJourney, itemLabel, makeTeams, phaseLabel, regroupInfo, workHistory } from "./grouping";
+import { buildJourney, itemLabel, makeTeams, phaseLabel, regroupInfo, studentJourney, workHistory } from "./grouping";
 import { buildQuiz, gradeQuiz, publicQuiz } from "./quiz";
 import { analyzeDraftRules, bandFor, rubricTotal } from "./rubric";
 import { DEMO_DRAFT, SAMPLE_CLASS, unit2SampleDraft } from "./samples";
 import { defaultProfile, SAMPLE_PROFILES, simulateWork } from "./simulate";
 import { getStore, type StoreKind } from "./store";
 import { STRUCTURE_IDS } from "./structure";
-import type { DB, DraftAnalysis, RubricScores, Student, Unit, Work } from "./types";
+import type { AiProvider, DB, DraftAnalysis, FeedbackItem, RubricScores, Student, Unit, Work } from "./types";
 
 export class ServiceError extends Error {
   constructor(
@@ -112,6 +115,8 @@ async function mapLimit<T, R>(items: T[], limit: number, fn: (t: T) => Promise<R
 
 export interface AppInfo {
   ai: boolean;
+  provider: AiProvider | null;
+  providerLabel: string | null;
   model: string | null;
   storage: StoreKind;
   passcodeRequired: boolean;
@@ -120,15 +125,24 @@ export interface AppInfo {
 
 export function appInfo(): AppInfo {
   const store = getStore();
+  const provider = aiProvider();
   const warnings: string[] = [];
-  if (!aiEnabled()) warnings.push("ANTHROPIC_API_KEY가 없어 데모 모드(규칙 기반 피드백)로 동작합니다.");
+  if (!provider) warnings.push("ANTHROPIC_API_KEY 또는 GEMINI_API_KEY가 없어 데모 모드(규칙 기반 피드백)로 동작합니다.");
+  if (provider === "claude" && process.env.GEMINI_API_KEY?.trim())
+    warnings.push("ANTHROPIC_API_KEY와 GEMINI_API_KEY가 모두 있어 Claude를 사용합니다. Gemini를 쓰려면 ANTHROPIC_API_KEY를 비워 주세요.");
+  if (provider === "gemini")
+    warnings.push(
+      "Gemini 무료 등급은 입력 내용이 Google 서비스 개선에 쓰일 수 있어요. 학생 실명·개인정보를 글에 넣지 않도록 안내해 주세요. 무료 한도 초과(429)나 오류가 나면 자동으로 규칙 기반 피드백으로 바뀝니다.",
+    );
   if (store.kind === "tmp")
     warnings.push("DATABASE_URL이 없어 서버 임시 저장소(/tmp)를 사용합니다. 배포 환경에서는 데이터가 사라질 수 있어요.");
   if (!teacherPasscodeRequired()) warnings.push("TEACHER_PASSCODE가 없어 누구나 교사 화면에 들어올 수 있는 데모 모드입니다.");
   else if (usingDemoSecret()) warnings.push("SESSION_SECRET 환경변수를 설정해 주세요.");
   return {
-    ai: aiEnabled(),
-    model: aiEnabled() ? aiModel() : null,
+    ai: provider !== null,
+    provider,
+    providerLabel: aiProviderLabel(provider),
+    model: provider ? aiModel(provider) : null,
     storage: store.kind,
     passcodeRequired: teacherPasscodeRequired(),
     warnings,
@@ -216,15 +230,16 @@ function grammarView(w: Work) {
       sentenceIndex: it.segmentIndex,
       label: it.status === "fixed" ? itemLabel(it) : null,
       original: it.status === "fixed" || it.status === "needs_help" ? it.original : null,
+      // 학생에게는 유형 이름을 보내지 않습니다 ("힌트 1", "힌트 2"만 표시). 유형은 교사 화면에서만.
       hints: it.shown.map((h, k) => ({
         n: k + 1,
-        type: h.type,
-        typeKo: FEEDBACK_TYPES[h.type].ko,
-        typeEn: FEEDBACK_TYPES[h.type].label,
         message: h.message,
         focus: h.focus ?? null,
+        explicit: h.type === "recast" || h.type === "translation",
       })),
       attempts: it.attempts.length,
+      // 이미 확인받은 문장(처음 문장 포함) — 같은 문장 재제출을 화면에서 미리 막는 데 사용
+      tried: it.status === "active" || it.status === "needs_help" ? [it.originalSentence, ...it.attempts.map((a) => a.text)] : [],
       mustRewrite: it.status === "active" && it.shown[it.shown.length - 1]?.type === "recast",
     })),
     activeId: items.find((i) => i.status === "active")?.id ?? null,
@@ -282,7 +297,7 @@ export function buildStudentView(student: Student, unit: Unit, w?: Work) {
     },
     grammar: w.phase === "structure" ? null : grammarView(w),
     quiz: w.phase === "quiz" || w.phase === "done" ? quizView(w) : null,
-    journey: w.phase === "done" ? buildJourney(student, w) : null,
+    journey: w.phase === "done" ? studentJourney(student, w) : null,
   };
 }
 
@@ -412,6 +427,17 @@ async function structureNext(studentId: string, unitId: string): Promise<ActionR
   });
 }
 
+const RESUBMIT_MESSAGES = {
+  unchanged: "문장을 바꾼 뒤 확인받을 수 있어요. 힌트를 보고 고쳐 써 보세요.",
+  repeated: "이미 확인받았던 문장이에요. 힌트를 보고 다르게 고쳐 써 보세요.",
+} as const;
+
+/** 문장을 그대로(또는 이미 확인받은 문장으로) 다시 내면 시도로 기록하지 않고 힌트도 넘기지 않습니다 (409) */
+function checkResubmit(item: FeedbackItem, currentSentence: string, sentence: string) {
+  const block = resubmitBlock(item, currentSentence, sentence);
+  if (block) fail(409, RESUBMIT_MESSAGES[block]);
+}
+
 async function grammarAttempt(studentId: string, unitId: string, itemId: string, raw: unknown): Promise<ActionResult> {
   const sentence = cleanText(raw).replace(/\s*\n\s*/g, " ");
   if (sentence.length > 400) fail(400, "한 문장만 고쳐 써 주세요.");
@@ -420,8 +446,10 @@ async function grammarAttempt(studentId: string, unitId: string, itemId: string,
   if (before.phase !== "grammar") fail(409, "지금은 문법 피드백 단계가 아니에요.");
   const item = before.items?.find((i) => i.id === itemId) ?? fail(404, "고칠 문장을 찾을 수 없어요.");
   if (item.status !== "active" && item.status !== "needs_help") fail(409, "이 문장은 지금 고칠 차례가 아니에요.");
+  checkResubmit(item, before.segments![item.segmentIndex].text, sentence);
 
-  // 규칙상 고쳐졌다고 판단될 때만 Claude에게 한 번 더 확인 (AI 모드)
+  // 규칙상 고쳐졌다고 판단될 때만 AI에게 한 번 더 확인 (AI 모드)
+  // AI는 '고쳐짐'을 '아직'으로 바꿀 수만 있고, 규칙이 실패로 본 문장을 통과시킬 수는 없습니다 (프롬프트 인젝션 방어)
   let aiFixed: boolean | undefined;
   if (aiEnabled()) {
     const prev = before.segments![item.segmentIndex].text;
@@ -443,6 +471,8 @@ async function grammarAttempt(studentId: string, unitId: string, itemId: string,
     const student = getStudent(db, studentId);
     const w = workOf(db, unitId, studentId);
     if (w.phase !== "grammar") fail(409, "지금은 문법 피드백 단계가 아니에요.");
+    const it = w.items!.find((i) => i.id === itemId) ?? fail(404, "고칠 문장을 찾을 수 없어요.");
+    checkResubmit(it, w.segments![it.segmentIndex].text, sentence);
     const t = nowIso();
     const outcome = applyAttempt({ segments: w.segments!, items: w.items! }, itemId, sentence, langOf(w), t, aiFixed);
     w.text = joinSegments(w.prefix ?? "", w.segments!);
@@ -616,6 +646,7 @@ function scoringRow(db: DB, unit: Unit, s: Student) {
           total: rubricTotal(sug.rubric),
           band: bandFor(rubricTotal(sug.rubric)),
           source: sug.source,
+          aiLabel: sug.source === "ai" ? (aiProviderLabel(sug.aiProvider ?? null) ?? "AI") : null,
           structure: sug.structure.checks,
           comment: sug.structure.commentKo ?? null,
           targetErrors: sug.targetErrors.map((e) => ({ code: e.code, label: itemLabel({ kind: "target", code: e.code }), original: e.original, correction: e.correction })),
@@ -671,6 +702,8 @@ function dashboardRow(db: DB, s: Student, w?: Work) {
     needHelp: items
       .filter((i) => i.status === "needs_help")
       .map((i) => ({ label: itemLabel(i), original: i.original, sentence: w?.segments?.[i.segmentIndex]?.text ?? i.originalSentence })),
+    // ⚡ 힌트 빠르게 넘김 (교사 화면 전용)
+    rushed: items.filter((i) => rushedToExplicit(i)).map((i) => ({ label: itemLabel(i), original: i.original })),
     quiz: w?.quiz?.score !== undefined ? { score: w.quiz.score, total: w.quiz.items.length } : null,
     homework: Boolean(w?.homework),
     lastActivityAt: w?.lastActivityAt ?? null,
@@ -715,6 +748,7 @@ function dashboard(db: DB, unit: Unit) {
       quiz: rows.filter((r) => r.phase === "quiz").length,
       done: rows.filter((r) => r.phase === "done").length,
       needHelp: rows.filter((r) => r.needHelp.length).length,
+      rushed: rows.filter((r) => r.rushed.length).length,
       uptake,
       hints,
     },
@@ -755,6 +789,7 @@ function teacherMeta() {
     uptake: UPTAKE_IDS.map((id) => ({ id, label: UPTAKE[id].label, ko: UPTAKE[id].ko })),
     feedbackTypes: FEEDBACK_IDS.map((id) => ({ id, ko: FEEDBACK_TYPES[id].ko, en: FEEDBACK_TYPES[id].label })),
     structureItems: STRUCTURE_IDS.map((id) => ({ id, ko: STRUCTURE_ITEMS[id].ko })),
+    hintRush: HINT_RUSH,
   };
 }
 

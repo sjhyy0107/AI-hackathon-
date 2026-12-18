@@ -95,14 +95,26 @@ export const GROUP_ORDER: GroupId[] = ["A", "B", "C"];
 
 /* ------------------------------------------------------------------ */
 /* 3. Uptake (학생의 수정 응답 분류)                                     */
+/*    student: 학생 화면용 쉬운 말 (학생 화면에는 피드백 유형·uptake 용어를 쓰지 않음) */
 /* ------------------------------------------------------------------ */
 export const UPTAKE = {
-  no_uptake: { label: "No uptake", ko: "수정 없음", description: "피드백 후에도 오류 부분을 바꾸지 않았습니다." },
-  partial_repair: { label: "Partial repair", ko: "부분 수정", description: "고치려고 바꿨지만 target form 오류가 남아 있습니다." },
-  repetition: { label: "Repetition", ko: "반복(정답 옮겨 쓰기)", description: "Recast/Translation으로 제시된 바른 형태를 보고 그대로 옮겨 써서 고쳤습니다." },
-  full_repair: { label: "Full repair", ko: "완전 수정(스스로)", description: "바른 형태가 제시되기 전 단계의 힌트만으로 스스로 완전히 고쳤습니다." },
+  no_uptake: { label: "No uptake", ko: "수정 없음", student: "아직 그대로예요", description: "피드백 후에도 오류 부분을 바꾸지 않았습니다." },
+  partial_repair: { label: "Partial repair", ko: "부분 수정", student: "조금 고쳤어요", description: "고치려고 바꿨지만 target form 오류가 남아 있습니다." },
+  repetition: { label: "Repetition", ko: "반복(정답 옮겨 쓰기)", student: "보여 준 문장을 보고 고쳤어요", description: "Recast/Translation으로 제시된 바른 형태를 보고 그대로 옮겨 써서 고쳤습니다." },
+  full_repair: { label: "Full repair", ko: "완전 수정(스스로)", student: "스스로 고쳤어요 💪", description: "바른 형태가 제시되기 전 단계의 힌트만으로 스스로 완전히 고쳤습니다." },
 } as const;
 export type UptakeId = keyof typeof UPTAKE;
+
+/**
+ * ⚡ 힌트 빠르게 넘김 (교사 화면에만 표시)
+ * 명시적 힌트(Recast, 빈칸 어휘는 Translation) 바로 앞의 시도가 minStreak번 연속으로
+ * '힌트가 열린 뒤 fastSeconds초 안에' + '직전 문장과 maxChange글자 이하만 다르게'(대소문자·띄어쓰기·문장부호 제외) 제출됐다면 표시합니다.
+ */
+export const HINT_RUSH = {
+  fastSeconds: 15,
+  maxChange: 3,
+  minStreak: 2,
+};
 
 /* ------------------------------------------------------------------ */
 /* 4. Target form (문법 피드백 대상 — focused)                           */
@@ -286,7 +298,7 @@ export const CLIMATE_KEYWORDS = [
   "factories", "ice", "hot", "warm", "warmer", "planet", "nature", "animals", "trash", "green",
 ];
 
-/** 데모 모드 Translation 사전 (AI 사용 시에는 Claude가 번역) */
+/** 데모 모드 Translation 사전 (AI 모드에서는 AI가 번역) */
 export const KOREAN_GLOSSARY: Record<string, string> = {
   쓰레기: "trash", 산소: "oxygen", 탄소: "carbon", 이산화탄소: "carbon dioxide", 재활용: "recycle",
   재활용하다: "recycle", 대중교통: "public transportation", 플라스틱: "plastic", 지구온난화: "global warming",
@@ -388,14 +400,31 @@ export const UNIT_TEMPLATES = [
 ];
 
 /* ------------------------------------------------------------------ */
-/* 10. AI (Anthropic Claude)                                           */
+/* 10. AI (Anthropic Claude / Google Gemini)                           */
+/*  ANTHROPIC_API_KEY → Claude, 없고 GEMINI_API_KEY → Gemini,           */
+/*  둘 다 없으면 규칙 기반 데모 모드                                      */
 /* ------------------------------------------------------------------ */
 export const AI = {
-  defaultModel: "claude-sonnet-4-5",
-  endpoint: "https://api.anthropic.com/v1/messages",
-  apiVersion: "2023-06-01",
   timeoutMs: 45000,
-  maxTokens: 2500,
+  claude: {
+    label: "Claude",
+    defaultModel: "claude-sonnet-4-5",
+    endpoint: "https://api.anthropic.com/v1/messages",
+    apiVersion: "2023-06-01",
+    maxTokens: 2500,
+  },
+  gemini: {
+    label: "Gemini",
+    /** 무료 등급에서 쓸 수 있는 Flash 모델. 더 빠르고 가벼운 대안: gemini-3.5-flash-lite */
+    defaultModel: "gemini-3.8-flash",
+    endpointBase: "https://generativelanguage.googleapis.com/v1beta/models",
+    /** 생각(thinking) 토큰 사용량. low = 지연·토큰이 적음 (gemini-3.8-flash: low/medium/high) */
+    thinkingLevel: "low",
+    /** thinkingLevel을 지원하는 모델 (그 밖의 모델에는 보내지 않음) */
+    thinkingLevelModels: /^gemini-(?:[3-9]|helium)/,
+    /** 생각 토큰이 포함되므로 Claude보다 넉넉하게 */
+    maxOutputTokens: 8192,
+  },
 };
 
 /* 교사 참고용 기타 문법 오류 코드 (학생 문법 피드백 대상 아님) */

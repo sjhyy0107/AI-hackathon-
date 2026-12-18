@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import type { StudentView } from "@/lib/service";
+import { sentenceKey } from "@/lib/sentence-key";
 import { api, ApiError, countWords, FlashBox, Highlight, post, useFlash } from "./client";
 import JourneyCard from "./JourneyCard";
 
@@ -393,9 +394,8 @@ function LetterView({ g, current }: { g: Grammar; current: GItem | null }) {
 }
 
 function HintBubble({ h, latest }: { h: Hint; latest: boolean }) {
-  const explicit = h.type === "recast" || h.type === "translation";
   return (
-    <Ellis title={`힌트 ${h.n} · ${h.typeKo}`} titleEn={h.typeEn} latest={latest} noCopy={explicit}>
+    <Ellis title={`힌트 ${h.n}`} latest={latest} noCopy={h.explicit}>
       {h.message}
     </Ellis>
   );
@@ -403,6 +403,15 @@ function HintBubble({ h, latest }: { h: Hint; latest: boolean }) {
 
 function RewriteBox({ item, sentence, busy, onSubmit }: { item: GItem; sentence: string; busy: boolean; onSubmit: (s: string) => void }) {
   const [val, setVal] = useState(sentence);
+  // 문장을 바꾸지 않았거나 이미 확인받은 문장이면 다시 낼 수 없어요 (서버에서도 같은 검사)
+  const key = sentenceKey(val);
+  const block = !val.trim()
+    ? null
+    : key === sentenceKey(sentence)
+      ? "문장을 바꾼 뒤 확인받을 수 있어요. 힌트를 보고 고쳐 써 보세요."
+      : item.tried.some((s) => sentenceKey(s) === key)
+        ? "이미 확인받았던 문장이에요. 힌트를 보고 다르게 고쳐 써 보세요."
+        : null;
   return (
     <div className="rewrite">
       <div className="bubble-title">✍️ 이 문장을 고쳐 써 보세요</div>
@@ -419,10 +428,15 @@ function RewriteBox({ item, sentence, busy, onSubmit }: { item: GItem; sentence:
         onDrop={item.mustRewrite ? (e) => e.preventDefault() : undefined}
         spellCheck={false}
       />
+      {block && (
+        <p className="small" role="status" style={{ color: "var(--amber)", margin: "0.35rem 0 0" }}>
+          ✋ {block}
+        </p>
+      )}
       <div className="row" style={{ marginTop: "0.5rem" }}>
         <span className="muted small">{item.attempts > 0 ? `고쳐 쓴 횟수 ${item.attempts}회` : "처음 고쳐 쓰기"}</span>
         <span style={{ flex: 1 }} />
-        <button className="btn primary" disabled={busy || !val.trim()} onClick={() => onSubmit(val)}>
+        <button className="btn primary" disabled={busy || !val.trim() || !!block} onClick={() => onSubmit(val)}>
           고친 문장 확인받기
         </button>
       </div>
@@ -651,7 +665,7 @@ function DoneStage({ view }: { view: EllisView }) {
           {view.journey && (
             <>
               <h2>🧭 나의 피드백 여정</h2>
-              <JourneyCard journey={view.journey} showMessages title={`${view.student.name}의 피드백 여정`} />
+              <JourneyCard journey={view.journey} showMessages hideFeedbackTypes title={`${view.student.name}의 피드백 여정`} />
             </>
           )}
         </div>

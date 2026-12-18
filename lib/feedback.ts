@@ -1,5 +1,6 @@
 import {
   GROUPS,
+  HINT_RUSH,
   STRUCTURE_ITEMS,
   STRUCTURE_REASON_HINT,
   TARGET_FORMS,
@@ -10,6 +11,7 @@ import {
   type UptakeId,
 } from "./ellis-config";
 import { sentenceIndexAt, splitSentences } from "./errors";
+import { editDistance, sentenceKey } from "./sentence-key";
 import { STRUCTURE_IDS, structureAllOk } from "./structure";
 import { correctTargetForms, detectTargetErrors, hasHangul, hasTargetModal, translateKorean } from "./target-forms";
 import type { FeedbackItem, Hole, Segment, ShownHint, StructureResult, StructureState, TargetError } from "./types";
@@ -238,6 +240,68 @@ export function clozeOf(sentence: string, orig: string, corr: string): string {
   return sentence.includes(orig) ? sentence.replace(orig, blank) : blank;
 }
 
+/* ---------- AI 힌트의 정답 누출 검사 ---------- */
+
+/** 정답 단어로 보지 않는 흔한 기능어 */
+const ANSWER_STOPWORDS = new Set(
+  "a an the to do does did not be is are am was were it i you we they he she and or of in on at for with".split(" "),
+);
+
+function answerNorm(s: string): string {
+  return sentenceKey(s.replace(/n['’]t\b/gi, " not"))
+    .replace(/([a-z0-9'])(?=[가-힣])/g, "$1 ")
+    .replace(/([가-힣])(?=[a-z0-9'])/g, "$1 ")
+    .replace(/(^| )'+|'+(?= |$)/g, "$1 ")
+    .replace(/ +/g, " ")
+    .trim();
+}
+
+export interface AnswerTerms {
+  /** 바른 형태 전체와 바뀐 부분 (원문에 없던 구) */
+  phrases: string[];
+  /** 바른 형태에서 새로 생긴 핵심 단어 */
+  words: string[];
+}
+
+/** 원래 오류 → 바른 형태에서 '정답'에 해당하는 표현들 */
+export function answerTerms(original: string, correction: string | null | undefined): AnswerTerms {
+  if (!correction) return { phrases: [], words: [] };
+  const o = answerNorm(original);
+  const c = answerNorm(correction);
+  if (!c || c === o) return { phrases: [], words: [] };
+  const d = diffMiddle(o, c);
+  const oWords = new Set(o.split(" "));
+  return {
+    phrases: [...new Set([c, d.right])].filter((p) => p && !` ${o} `.includes(` ${p} `)),
+    words: d.right.split(" ").filter((w) => w && !oWords.has(w) && !ANSWER_STOPWORDS.has(w)),
+  };
+}
+
+/** 힌트(또는 코멘트) 문장에 정답 표현이 들어 있는지 */
+export function revealsAnswer(text: string | undefined, terms: AnswerTerms[]): boolean {
+  if (!text) return false;
+  const t = ` ${answerNorm(text)} `;
+  return terms.some((x) => x.phrases.some((p) => t.includes(` ${p} `)) || x.words.some((w) => t.includes(` ${w} `)));
+}
+
+/** AI 맞춤 힌트 중 정답을 드러내는 것은 버립니다 (한국어·영어 짝 단위) → 내장 규칙 힌트로 대체됨 */
+export function withoutAnswerLeaks(
+  hints: TargetError["aiHints"],
+  terms: AnswerTerms[],
+): TargetError["aiHints"] {
+  if (!hints) return undefined;
+  const out: NonNullable<TargetError["aiHints"]> = {};
+  if (!revealsAnswer(hints.elicitationKo, terms) && !revealsAnswer(hints.elicitationEn, terms)) {
+    if (hints.elicitationKo) out.elicitationKo = hints.elicitationKo;
+    if (hints.elicitationEn) out.elicitationEn = hints.elicitationEn;
+  }
+  if (!revealsAnswer(hints.metalinguisticKo, terms) && !revealsAnswer(hints.metalinguisticEn, terms)) {
+    if (hints.metalinguisticKo) out.metalinguisticKo = hints.metalinguisticKo;
+    if (hints.metalinguisticEn) out.metalinguisticEn = hints.metalinguisticEn;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
 export function hintFor(
   type: FeedbackTypeId,
   item: FeedbackItem,
@@ -246,6 +310,8 @@ export function hintFor(
 ): { message: string; focus?: string } {
   const span = currentSpan(item, sentence);
   const tf = item.kind === "target" ? TARGET_FORMS[item.code as keyof typeof TARGET_FORMS] : null;
+  // 이미 저장된 AI 힌트도 한 번 더 걸러 냅니다
+  const ai = withoutAnswerLeaks(item.aiHints, [answerTerms(item.original, item.correction)]);
   switch (type) {
     case "clarification":
       if (item.kind === "hole") {
@@ -271,8 +337,8 @@ export function hintFor(
       };
     case "elicitation": {
       const cloze = clozeOf(sentence, span.orig, span.corr ?? span.orig);
-      const qKo = item.aiHints?.elicitationKo ?? tf?.elicitKo ?? "";
-      const qEn = item.aiHints?.elicitationEn ?? tf?.elicitEn ?? "";
+      const qKo = ai?.elicitationKo ?? tf?.elicitKo ?? "";
+      const qEn = ai?.elicitationEn ?? tf?.elicitEn ?? "";
       return {
         focus: span.orig,
         message: pick(lang, `${qKo}\n빈칸을 채워 보세요 → “${cloze}”`, `${qEn}\nFill in the blank → "${cloze}"`),
@@ -283,8 +349,8 @@ export function hintFor(
         focus: span.orig,
         message: pick(
           lang,
-          `‘${span.orig}’ — 이렇게 쓰면 안 돼요. ${item.aiHints?.metalinguisticKo ?? tf?.ruleKo ?? ""}`,
-          `Not "${span.orig}". ${item.aiHints?.metalinguisticEn ?? tf?.ruleEn ?? ""}`,
+          `‘${span.orig}’ — 이렇게 쓰면 안 돼요. ${ai?.metalinguisticKo ?? tf?.ruleKo ?? ""}`,
+          `Not "${span.orig}". ${ai?.metalinguisticEn ?? tf?.ruleEn ?? ""}`,
         ),
       };
     case "recast": {
@@ -332,6 +398,35 @@ export function activateNext(items: FeedbackItem[], segments: Segment[], lang: L
 
 export function explicitShown(item: FeedbackItem): boolean {
   return item.shown.some((h) => h.type === "recast" || h.type === "translation");
+}
+
+/**
+ * 고쳐 쓰기 재제출 검사 (대소문자·띄어쓰기·문장부호만 다른 것도 같은 문장으로 봄)
+ * - unchanged: 지금 문장 그대로 → 시도로 인정하지 않음 (그대로 연타해 정답 힌트까지 넘기는 것 방지)
+ * - repeated: 이 오류에서 이미 확인받았던 문장이나 처음 문장으로 되돌림 → 같은 결과뿐이므로 인정하지 않음
+ */
+export function resubmitBlock(item: FeedbackItem, currentSentence: string, newSentence: string): "unchanged" | "repeated" | null {
+  const k = sentenceKey(newSentence);
+  if (k === sentenceKey(currentSentence)) return "unchanged";
+  if ([item.originalSentence, ...item.attempts.map((a) => a.text)].some((s) => sentenceKey(s) === k)) return "repeated";
+  return null;
+}
+
+/** ⚡ 힌트 빠르게 넘김: 명시적 힌트 바로 앞의 시도들이 빠르고 거의 바뀌지 않았는지 (기준: HINT_RUSH) */
+export function rushedToExplicit(item: FeedbackItem, rule = HINT_RUSH): boolean {
+  const e = item.shown.findIndex((h) => h.type === "recast" || h.type === "translation");
+  if (e < rule.minStreak) return false;
+  // 활성 상태에서는 실패한 시도 k마다 힌트 k+1이 열리므로, 시도 k는 힌트 k에 대한 응답입니다
+  for (let k = e - rule.minStreak; k < e; k++) {
+    const a = item.attempts[k];
+    const h = item.shown[k];
+    if (!a || !h) return false;
+    const sec = (Date.parse(a.at) - Date.parse(h.at)) / 1000;
+    const prev = k === 0 ? item.originalSentence : item.attempts[k - 1].text;
+    const change = a.change ?? editDistance(sentenceKey(prev), sentenceKey(a.text));
+    if (!(sec <= rule.fastSeconds) || change > rule.maxChange) return false;
+  }
+  return true;
 }
 
 export interface AttemptVerdict {
@@ -408,6 +503,7 @@ export function resultMessage(key: string, lang: Lang): string {
 /**
  * 학생의 고쳐 쓰기 시도 반영: uptake 기록 → 성공 시 다음 오류 활성화,
  * 실패 시 사다리의 다음 힌트 공개, 마지막 Recast 이후에도 실패하면 '도움 필요'.
+ * (같은 문장 재제출 차단은 호출하는 쪽에서 resubmitBlock으로 먼저 검사합니다)
  */
 export function applyAttempt(
   state: { segments: Segment[]; items: FeedbackItem[] },
@@ -429,7 +525,13 @@ export function applyAttempt(
   const verdict = classifyAttempt(item, prev, cleaned, sameSegOthers.map((i) => i.original), aiFixed);
   seg.text = cleaned || prev;
   const lastType = item.shown[item.shown.length - 1]?.type ?? item.ladder[0];
-  item.attempts.push({ text: cleaned, uptake: verdict.uptake, afterType: lastType, at: now });
+  item.attempts.push({
+    text: cleaned,
+    uptake: verdict.uptake,
+    afterType: lastType,
+    at: now,
+    change: editDistance(sentenceKey(prev), sentenceKey(cleaned)),
+  });
   item.uptake = verdict.uptake;
 
   const autoFixed: string[] = [];
