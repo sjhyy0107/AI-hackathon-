@@ -12,13 +12,7 @@ export function InfoChips({ info }: { info: AppInfo }) {
   return (
     <>
       <div className="row">
-        {info.ai ? (
-          <span className="chip green">
-            🤖 {info.providerLabel ?? "AI"} · {info.model}
-          </span>
-        ) : (
-          <span className="chip amber">🧪 데모 모드 (규칙 기반)</span>
-        )}
+        <span className="chip green">⚡ Ellis 내장 피드백 (즉시 응답)</span>
         <span className="chip sky">💾 {{ file: "로컬 파일", tmp: "임시 저장소", postgres: "Postgres" }[info.storage] ?? info.storage}</span>
         {info.passcodeRequired && <span className="chip">🔒 교사 암호 사용</span>}
       </div>

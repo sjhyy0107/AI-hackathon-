@@ -36,16 +36,15 @@ export interface Unit {
   teams?: Team[];
 }
 
-/** 원문 속 target form 오류 (규칙 또는 AI가 찾음) */
+/** 원문 속 target form 오류 */
 export interface TargetError {
   code: TargetCode;
   start: number;
   end: number;
   original: string;
   correction: string;
+  /** "ai"는 외부 AI 연동이 있던 이전 버전에서 저장된 데이터에만 있습니다 */
   source: "rule" | "ai";
-  /** AI가 만든 맞춤 힌트(정답 미포함) */
-  aiHints?: { elicitationKo?: string; elicitationEn?: string; metalinguisticKo?: string; metalinguisticEn?: string };
 }
 
 /** 한국어로 쓴 어휘 공백(hole) → Translation 대상 */
@@ -74,8 +73,6 @@ export interface StructureResult {
   commentKo?: string;
 }
 
-export type AiProvider = "claude" | "gemini";
-
 export interface DraftAnalysis {
   targetErrors: TargetError[];
   holes: Hole[];
@@ -83,8 +80,6 @@ export interface DraftAnalysis {
   structure: StructureResult;
   rubric: RubricScores;
   source: "rule" | "ai";
-  /** source가 "ai"일 때 분석한 AI 제공자 */
-  aiProvider?: AiProvider;
   modalUses: number;
   wordCount: number;
 }
@@ -127,7 +122,6 @@ export interface FeedbackItem {
   uptake?: UptakeId;
   neededHelp: boolean;
   hintsUsedAtFix?: number;
-  aiHints?: TargetError["aiHints"];
 }
 
 export interface StructureState {

@@ -55,7 +55,7 @@ function overlaps(a: { start: number; end: number }, list: { start: number; end:
   return list.some((b) => a.start < b.end && b.start < a.end);
 }
 
-/** 규칙 기반 초고 분석 (데모 모드 / AI 실패 시 사용) */
+/** Ellis 내장 초고 분석 (외부 AI 없이 즉시 처리) */
 export function analyzeDraftRules(text: string): DraftAnalysis {
   const targetErrors = detectTargetErrors(text);
   const holes = detectHoles(text);

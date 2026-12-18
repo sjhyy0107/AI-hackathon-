@@ -3,7 +3,7 @@ import type { Hole, TargetError } from "./types";
 
 /**
  * Target form(should / shouldn't, must / must not, have to / don't have to) 규칙 탐지기와
- * 한국어 어휘 공백(hole) 탐지기. API 키가 없을 때(데모 모드)는 이 규칙만으로 Ellis가 동작합니다.
+ * 한국어 어휘 공백(hole) 탐지기. Ellis는 외부 AI 없이 이 규칙으로 바로 동작합니다.
  */
 
 const BASE_VERBS = [

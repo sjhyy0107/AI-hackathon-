@@ -42,7 +42,6 @@ export default function TeacherUnit({ unitId, initialTab }: { unitId: string; in
   const [tab, setTab] = useState<Tab>(initialTab);
   const [data, setData] = useState<UnitData | null>(null);
   const [busy, setBusy] = useState(false);
-  const [progress, setProgress] = useState<string | null>(null);
   const [updatedAt, setUpdatedAt] = useState<number>(0);
   const [flash, showFlash] = useFlash();
 
@@ -91,30 +90,6 @@ export default function TeacherUnit({ unitId, initialTab }: { unitId: string; in
     [url, load, showFlash],
   );
 
-  async function suggestAll() {
-    if (!data) return;
-    if (!data.info.ai) {
-      await act({ action: "suggest" });
-      return;
-    }
-    // AI 모드: 학생별로 나눠 요청해 서버 시간 제한을 피하고 진행 상황을 보여 줍니다
-    const targets = data.scoring.filter((r) => r.draft && !r.suggested);
-    setBusy(true);
-    try {
-      for (let i = 0; i < targets.length; i++) {
-        setProgress(`AI 분석 중… ${i + 1}/${targets.length} (${targets[i].name})`);
-        await post(url, { action: "suggest", studentId: targets[i].studentId });
-      }
-      showFlash(`${targets.length}명의 초고를 분석했어요.`);
-    } catch (e) {
-      showFlash((e as Error).message, true);
-    } finally {
-      setProgress(null);
-      setBusy(false);
-      await load(true);
-    }
-  }
-
   if (!data) return <p className="muted">불러오는 중…</p>;
   const u = data.unit;
 
@@ -149,9 +124,7 @@ export default function TeacherUnit({ unitId, initialTab }: { unitId: string; in
         ))}
       </div>
 
-      {progress && <div className="notice info">{progress}</div>}
-
-      {tab === "scoring" && <ScoringTab data={data} act={act} busy={busy} suggestAll={suggestAll} />}
+      {tab === "scoring" && <ScoringTab data={data} act={act} busy={busy} />}
       {tab === "dashboard" && <DashboardTab data={data} act={act} busy={busy} updatedAt={updatedAt} />}
       {tab === "teams" && <TeamsTab data={data} act={act} busy={busy} unitId={unitId} />}
 
@@ -162,7 +135,7 @@ export default function TeacherUnit({ unitId, initialTab }: { unitId: string; in
 
 /* ============================ 채점 · 집단 ============================ */
 
-function ScoringTab({ data, act, busy, suggestAll }: { data: UnitData; act: Act; busy: boolean; suggestAll: () => Promise<void> }) {
+function ScoringTab({ data, act, busy }: { data: UnitData; act: Act; busy: boolean }) {
   const meta = data.meta;
   const [open, setOpen] = useState<string | null>(null);
   const [edits, setEdits] = useState<Record<string, Scores>>({});
@@ -192,8 +165,8 @@ function ScoringTab({ data, act, busy, suggestAll }: { data: UnitData; act: Act;
           조정합니다. <b>학생 화면에는 집단·수준이 표시되지 않아요.</b>
         </p>
         <div className="row" style={{ marginBottom: "0.7rem" }}>
-          <button className="btn sky" disabled={busy || unsuggested === 0} onClick={() => void suggestAll()}>
-            {data.info.ai ? `🤖 ${data.info.providerLabel ?? "AI"} 점수 초안` : "📏 점수 초안 (규칙 기반)"} {unsuggested > 0 && `(${unsuggested}명)`}
+          <button className="btn sky" disabled={busy || unsuggested === 0} onClick={() => void act({ action: "suggest" })}>
+            📏 Ellis 점수 초안 {unsuggested > 0 && `(${unsuggested}명)`}
           </button>
           <button className="btn primary" disabled={busy || pendingApply === 0} onClick={() => void act({ action: "applySuggestions" })}>
             ✅ 초안 일괄 확정 {pendingApply > 0 && `(${pendingApply}명)`}
@@ -265,7 +238,7 @@ function ScoringTab({ data, act, busy, suggestAll }: { data: UnitData; act: Act;
                       </button>
                       {r.suggested && !r.rubric && (
                         <div className="tiny muted">
-                          {r.suggested.source === "ai" ? "🤖" : "📏"} 초안 {r.suggested.total}점 → {r.suggested.band}
+                          📏 초안 {r.suggested.total}점 → {r.suggested.band}
                         </div>
                       )}
                     </td>
@@ -439,7 +412,7 @@ function DraftDetail({ row, meta, act, busy }: { row: Row; meta: Meta; act: Act;
         ) : (
           <div className="stack">
             <div className="row">
-              <span className="chip">{sug.source === "ai" ? `🤖 ${sug.aiLabel ?? "AI"} 분석` : "📏 규칙 기반 분석"}</span>
+              <span className="chip">📏 Ellis 분석</span>
               <span className="chip">
                 초안 {sug.total}점 → {sug.band}
               </span>

@@ -149,7 +149,6 @@ export function buildItems(
       start: e.start,
       original: e.original,
       correction: e.correction as string | null,
-      aiHints: e.aiHints,
     })),
     ...holes.map((h) => ({
       kind: "hole" as const,
@@ -157,7 +156,6 @@ export function buildItems(
       start: h.start,
       original: h.korean,
       correction: h.english,
-      aiHints: undefined,
     })),
   ].sort((a, b) => a.start - b.start);
   const items: FeedbackItem[] = raw.map((r, i) => {
@@ -175,7 +173,6 @@ export function buildItems(
       attempts: [],
       status: "pending",
       neededHelp: false,
-      aiHints: r.aiHints,
     };
   });
   return { prefix, segments, items };
@@ -240,68 +237,6 @@ export function clozeOf(sentence: string, orig: string, corr: string): string {
   return sentence.includes(orig) ? sentence.replace(orig, blank) : blank;
 }
 
-/* ---------- AI 힌트의 정답 누출 검사 ---------- */
-
-/** 정답 단어로 보지 않는 흔한 기능어 */
-const ANSWER_STOPWORDS = new Set(
-  "a an the to do does did not be is are am was were it i you we they he she and or of in on at for with".split(" "),
-);
-
-function answerNorm(s: string): string {
-  return sentenceKey(s.replace(/n['’]t\b/gi, " not"))
-    .replace(/([a-z0-9'])(?=[가-힣])/g, "$1 ")
-    .replace(/([가-힣])(?=[a-z0-9'])/g, "$1 ")
-    .replace(/(^| )'+|'+(?= |$)/g, "$1 ")
-    .replace(/ +/g, " ")
-    .trim();
-}
-
-export interface AnswerTerms {
-  /** 바른 형태 전체와 바뀐 부분 (원문에 없던 구) */
-  phrases: string[];
-  /** 바른 형태에서 새로 생긴 핵심 단어 */
-  words: string[];
-}
-
-/** 원래 오류 → 바른 형태에서 '정답'에 해당하는 표현들 */
-export function answerTerms(original: string, correction: string | null | undefined): AnswerTerms {
-  if (!correction) return { phrases: [], words: [] };
-  const o = answerNorm(original);
-  const c = answerNorm(correction);
-  if (!c || c === o) return { phrases: [], words: [] };
-  const d = diffMiddle(o, c);
-  const oWords = new Set(o.split(" "));
-  return {
-    phrases: [...new Set([c, d.right])].filter((p) => p && !` ${o} `.includes(` ${p} `)),
-    words: d.right.split(" ").filter((w) => w && !oWords.has(w) && !ANSWER_STOPWORDS.has(w)),
-  };
-}
-
-/** 힌트(또는 코멘트) 문장에 정답 표현이 들어 있는지 */
-export function revealsAnswer(text: string | undefined, terms: AnswerTerms[]): boolean {
-  if (!text) return false;
-  const t = ` ${answerNorm(text)} `;
-  return terms.some((x) => x.phrases.some((p) => t.includes(` ${p} `)) || x.words.some((w) => t.includes(` ${w} `)));
-}
-
-/** AI 맞춤 힌트 중 정답을 드러내는 것은 버립니다 (한국어·영어 짝 단위) → 내장 규칙 힌트로 대체됨 */
-export function withoutAnswerLeaks(
-  hints: TargetError["aiHints"],
-  terms: AnswerTerms[],
-): TargetError["aiHints"] {
-  if (!hints) return undefined;
-  const out: NonNullable<TargetError["aiHints"]> = {};
-  if (!revealsAnswer(hints.elicitationKo, terms) && !revealsAnswer(hints.elicitationEn, terms)) {
-    if (hints.elicitationKo) out.elicitationKo = hints.elicitationKo;
-    if (hints.elicitationEn) out.elicitationEn = hints.elicitationEn;
-  }
-  if (!revealsAnswer(hints.metalinguisticKo, terms) && !revealsAnswer(hints.metalinguisticEn, terms)) {
-    if (hints.metalinguisticKo) out.metalinguisticKo = hints.metalinguisticKo;
-    if (hints.metalinguisticEn) out.metalinguisticEn = hints.metalinguisticEn;
-  }
-  return Object.keys(out).length ? out : undefined;
-}
-
 export function hintFor(
   type: FeedbackTypeId,
   item: FeedbackItem,
@@ -310,8 +245,6 @@ export function hintFor(
 ): { message: string; focus?: string } {
   const span = currentSpan(item, sentence);
   const tf = item.kind === "target" ? TARGET_FORMS[item.code as keyof typeof TARGET_FORMS] : null;
-  // 이미 저장된 AI 힌트도 한 번 더 걸러 냅니다
-  const ai = withoutAnswerLeaks(item.aiHints, [answerTerms(item.original, item.correction)]);
   switch (type) {
     case "clarification":
       if (item.kind === "hole") {
@@ -337,8 +270,8 @@ export function hintFor(
       };
     case "elicitation": {
       const cloze = clozeOf(sentence, span.orig, span.corr ?? span.orig);
-      const qKo = ai?.elicitationKo ?? tf?.elicitKo ?? "";
-      const qEn = ai?.elicitationEn ?? tf?.elicitEn ?? "";
+      const qKo = tf?.elicitKo ?? "";
+      const qEn = tf?.elicitEn ?? "";
       return {
         focus: span.orig,
         message: pick(lang, `${qKo}\n빈칸을 채워 보세요 → “${cloze}”`, `${qEn}\nFill in the blank → "${cloze}"`),
@@ -349,8 +282,8 @@ export function hintFor(
         focus: span.orig,
         message: pick(
           lang,
-          `‘${span.orig}’ — 이렇게 쓰면 안 돼요. ${ai?.metalinguisticKo ?? tf?.ruleKo ?? ""}`,
-          `Not "${span.orig}". ${ai?.metalinguisticEn ?? tf?.ruleEn ?? ""}`,
+          `‘${span.orig}’ — 이렇게 쓰면 안 돼요. ${tf?.ruleKo ?? ""}`,
+          `Not "${span.orig}". ${tf?.ruleEn ?? ""}`,
         ),
       };
     case "recast": {
@@ -447,14 +380,12 @@ export function classifyAttempt(
   prevSentence: string,
   newSentence: string,
   otherOriginals: string[] = [],
-  aiFixed?: boolean,
 ): AttemptVerdict {
   const fixedUptake: UptakeId = explicitShown(item) ? "repetition" : "full_repair";
   if (norm(newSentence) === norm(prevSentence)) return { fixed: false, uptake: "no_uptake" };
   if (item.kind === "hole") {
     if (newSentence.includes(item.original)) return { fixed: false, uptake: "no_uptake" };
     if (hasHangul(newSentence)) return { fixed: false, uptake: "partial_repair" };
-    if (aiFixed === false) return { fixed: false, uptake: "partial_repair" };
     return { fixed: true, uptake: fixedUptake };
   }
   if (norm(newSentence).includes(norm(item.original)) && norm(item.original).length > 0) {
@@ -464,7 +395,6 @@ export function classifyAttempt(
   const remaining = detectTargetErrors(newSentence).filter((e) => !others.includes(norm(e.original)));
   if (remaining.length) return { fixed: false, uptake: "partial_repair" };
   if (!hasTargetModal(newSentence)) return { fixed: false, uptake: "partial_repair", avoidance: true };
-  if (aiFixed === false) return { fixed: false, uptake: "partial_repair" };
   return { fixed: true, uptake: fixedUptake };
 }
 
@@ -511,7 +441,6 @@ export function applyAttempt(
   newSentence: string,
   lang: Lang,
   now: string,
-  aiFixed?: boolean,
 ): AttemptOutcome {
   const item = state.items.find((i) => i.id === itemId);
   if (!item) throw new Error("item not found");
@@ -522,7 +451,7 @@ export function applyAttempt(
   const sameSegOthers = state.items.filter(
     (i) => i.id !== item.id && i.segmentIndex === item.segmentIndex && i.status !== "fixed",
   );
-  const verdict = classifyAttempt(item, prev, cleaned, sameSegOthers.map((i) => i.original), aiFixed);
+  const verdict = classifyAttempt(item, prev, cleaned, sameSegOthers.map((i) => i.original));
   seg.text = cleaned || prev;
   const lastType = item.shown[item.shown.length - 1]?.type ?? item.ladder[0];
   item.attempts.push({
@@ -544,7 +473,7 @@ export function applyAttempt(
     messageKey = verdict.uptake;
     // 같은 문장 안의 다른 오류를 함께 고쳤다면 자동으로 해결 처리 (스스로 고친 것)
     for (const o of sameSegOthers) {
-      const v = classifyAttempt(o, o.originalSentence, seg.text, [], undefined);
+      const v = classifyAttempt(o, o.originalSentence, seg.text, []);
       if (v.fixed && !norm(seg.text).includes(norm(o.original))) {
         o.status = "fixed";
         o.uptake = explicitShown(o) ? "repetition" : "full_repair";

@@ -298,7 +298,7 @@ export const CLIMATE_KEYWORDS = [
   "factories", "ice", "hot", "warm", "warmer", "planet", "nature", "animals", "trash", "green",
 ];
 
-/** 데모 모드 Translation 사전 (AI 모드에서는 AI가 번역) */
+/** Translation 사전: 학생이 영어 글에 섞어 쓴 한국어 → 영어 */
 export const KOREAN_GLOSSARY: Record<string, string> = {
   쓰레기: "trash", 산소: "oxygen", 탄소: "carbon", 이산화탄소: "carbon dioxide", 재활용: "recycle",
   재활용하다: "recycle", 대중교통: "public transportation", 플라스틱: "plastic", 지구온난화: "global warming",
@@ -398,35 +398,6 @@ export const UNIT_TEMPLATES = [
     promptEn: "Write a letter to a friend in 2050 with advice on how to reduce climate inequality.",
   },
 ];
-
-/* ------------------------------------------------------------------ */
-/* 10. AI (Anthropic Claude / Google Gemini)                           */
-/*  ANTHROPIC_API_KEY → Claude, 없고 GEMINI_API_KEY → Gemini,           */
-/*  둘 다 없으면 규칙 기반 데모 모드                                      */
-/* ------------------------------------------------------------------ */
-export const AI = {
-  /** AI 응답을 기다리는 최대 시간(ms). 넘기면 규칙 기반 피드백으로 바로 처리 */
-  timeoutMs: 12000,
-  claude: {
-    label: "Claude",
-    defaultModel: "claude-sonnet-4-5",
-    endpoint: "https://api.anthropic.com/v1/messages",
-    apiVersion: "2023-06-01",
-    maxTokens: 2500,
-  },
-  gemini: {
-    label: "Gemini",
-    /** 무료 등급에서 쓸 수 있는 Flash 모델. 더 빠르고 가벼운 대안: gemini-3.5-flash-lite */
-    defaultModel: "gemini-3.8-flash",
-    endpointBase: "https://generativelanguage.googleapis.com/v1beta/models",
-    /** 생각(thinking) 토큰 사용량. low = 지연·토큰이 적음 (gemini-3.8-flash: low/medium/high) */
-    thinkingLevel: "low",
-    /** thinkingLevel을 지원하는 모델 (그 밖의 모델에는 보내지 않음) */
-    thinkingLevelModels: /^gemini-(?:[3-9]|helium)/,
-    /** 생각 토큰이 포함되므로 Claude보다 넉넉하게 */
-    maxOutputTokens: 8192,
-  },
-};
 
 /* 교사 참고용 기타 문법 오류 코드 (학생 문법 피드백 대상 아님) */
 export const OTHER_ERROR_CATEGORIES = {

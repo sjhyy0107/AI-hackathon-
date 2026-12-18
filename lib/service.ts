@@ -17,14 +17,13 @@ import {
   type Lang,
   type UptakeId,
 } from "./ellis-config";
-import { aiConfirmFix, aiEnabled, aiModel, aiProvider, aiProviderLabel, analyzeText } from "./ai";
+import { analyzeDraftRules } from "./rubric";
 import { teacherPasscodeRequired, usingDemoSecret } from "./auth";
 import {
   activateNext,
   applyAttempt,
   buildItems,
   canLeaveStructure,
-  classifyAttempt,
   grammarComplete,
   joinSegments,
   pick,
@@ -36,12 +35,12 @@ import {
 } from "./feedback";
 import { buildJourney, itemLabel, makeTeams, phaseLabel, regroupInfo, studentJourney, workHistory } from "./grouping";
 import { buildQuiz, gradeQuiz, publicQuiz } from "./quiz";
-import { analyzeDraftRules, bandFor, rubricTotal } from "./rubric";
+import { bandFor, rubricTotal } from "./rubric";
 import { DEMO_DRAFT, SAMPLE_CLASS, unit2SampleDraft } from "./samples";
 import { defaultProfile, SAMPLE_PROFILES, simulateWork } from "./simulate";
 import { getStore, type StoreKind } from "./store";
 import { STRUCTURE_IDS } from "./structure";
-import type { AiProvider, DB, DraftAnalysis, FeedbackItem, RubricScores, Student, Unit, Work } from "./types";
+import type { DB, DraftAnalysis, FeedbackItem, RubricScores, Student, Unit, Work } from "./types";
 
 export class ServiceError extends Error {
   constructor(
@@ -93,31 +92,15 @@ function cleanText(text: unknown): string {
   return t;
 }
 
-async function ensureAnalysis(text: string, cached?: { text: string; analysis: DraftAnalysis }): Promise<DraftAnalysis> {
+/** 같은 글이면 저장된 분석을 다시 쓰고, 아니면 Ellis 내장 분석으로 바로 처리합니다 */
+function ensureAnalysis(text: string, cached?: { text: string; analysis: DraftAnalysis }): DraftAnalysis {
   if (cached && cached.text === text) return cached.analysis;
-  return analyzeText(text);
-}
-
-async function mapLimit<T, R>(items: T[], limit: number, fn: (t: T) => Promise<R>): Promise<R[]> {
-  const out: R[] = new Array(items.length);
-  let next = 0;
-  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (next < items.length) {
-      const i = next++;
-      out[i] = await fn(items[i]);
-    }
-  });
-  await Promise.all(workers);
-  return out;
+  return analyzeDraftRules(text);
 }
 
 /* ============================ 상태 정보 ============================ */
 
 export interface AppInfo {
-  ai: boolean;
-  provider: AiProvider | null;
-  providerLabel: string | null;
-  model: string | null;
   storage: StoreKind;
   passcodeRequired: boolean;
   warnings: string[];
@@ -125,24 +108,12 @@ export interface AppInfo {
 
 export function appInfo(): AppInfo {
   const store = getStore();
-  const provider = aiProvider();
   const warnings: string[] = [];
-  if (!provider) warnings.push("ANTHROPIC_API_KEY 또는 GEMINI_API_KEY가 없어 데모 모드(규칙 기반 피드백)로 동작합니다.");
-  if (provider === "claude" && process.env.GEMINI_API_KEY?.trim())
-    warnings.push("ANTHROPIC_API_KEY와 GEMINI_API_KEY가 모두 있어 Claude를 사용합니다. Gemini를 쓰려면 ANTHROPIC_API_KEY를 비워 주세요.");
-  if (provider === "gemini")
-    warnings.push(
-      "Gemini 무료 등급은 입력 내용이 Google 서비스 개선에 쓰일 수 있어요. 학생 실명·개인정보를 글에 넣지 않도록 안내해 주세요. 무료 한도 초과(429)나 오류가 나면 자동으로 규칙 기반 피드백으로 바뀝니다.",
-    );
   if (store.kind === "tmp")
     warnings.push("DATABASE_URL이 없어 서버 임시 저장소(/tmp)를 사용합니다. 배포 환경에서는 데이터가 사라질 수 있어요.");
   if (!teacherPasscodeRequired()) warnings.push("TEACHER_PASSCODE가 없어 누구나 교사 화면에 들어올 수 있는 데모 모드입니다.");
   else if (usingDemoSecret()) warnings.push("SESSION_SECRET 환경변수를 설정해 주세요.");
   return {
-    ai: provider !== null,
-    provider,
-    providerLabel: aiProviderLabel(provider),
-    model: provider ? aiModel(provider) : null,
     storage: store.kind,
     passcodeRequired: teacherPasscodeRequired(),
     warnings,
@@ -332,7 +303,7 @@ export async function studentUnit(studentId: string, unitId: string) {
   const student = getStudent(db, studentId);
   const work = findWork(db, unitId, studentId);
   if (shouldStart(unit, work)) {
-    const analysis = work.suggested ?? (await analyzeText(work.draft));
+    const analysis = work.suggested ?? analyzeDraftRules(work.draft);
     return store.transact((db2) => {
       const u = getUnit(db2, unitId);
       const w = findWork(db2, unitId, studentId);
@@ -385,7 +356,7 @@ async function structureRevise(studentId: string, unitId: string, raw: unknown):
   const store = getStore();
   const before = workOf(await store.read(), unitId, studentId);
   if (before.phase !== "structure") fail(409, "지금은 구조 피드백 단계가 아니에요.");
-  const analysis = await ensureAnalysis(text, before.latest);
+  const analysis = ensureAnalysis(text, before.latest);
   return store.transact((db) => {
     const unit = getUnit(db, unitId);
     const student = getStudent(db, studentId);
@@ -413,7 +384,7 @@ async function structureNext(studentId: string, unitId: string): Promise<ActionR
   if (before.phase !== "structure" || !before.structure) fail(409, "지금은 구조 피드백 단계가 아니에요.");
   if (!canLeaveStructure(before.structure!)) fail(409, "구조 힌트를 확인하고 한 번 더 고쳐 써 보세요.");
   const text = before.text ?? before.draft;
-  const analysis = await ensureAnalysis(text, before.latest);
+  const analysis = ensureAnalysis(text, before.latest);
   return store.transact((db) => {
     const unit = getUnit(db, unitId);
     const student = getStudent(db, studentId);
@@ -447,25 +418,6 @@ async function grammarAttempt(studentId: string, unitId: string, itemId: string,
   const item = before.items?.find((i) => i.id === itemId) ?? fail(404, "고칠 문장을 찾을 수 없어요.");
   if (item.status !== "active" && item.status !== "needs_help") fail(409, "이 문장은 지금 고칠 차례가 아니에요.");
   checkResubmit(item, before.segments![item.segmentIndex].text, sentence);
-
-  // 규칙상 고쳐졌다고 판단될 때만 AI에게 한 번 더 확인 (AI 모드)
-  // AI는 '고쳐짐'을 '아직'으로 바꿀 수만 있고, 규칙이 실패로 본 문장을 통과시킬 수는 없습니다 (프롬프트 인젝션 방어)
-  let aiFixed: boolean | undefined;
-  if (aiEnabled()) {
-    const prev = before.segments![item.segmentIndex].text;
-    const others = before.items!
-      .filter((o) => o.id !== item.id && o.segmentIndex === item.segmentIndex && o.status !== "fixed")
-      .map((o) => o.original);
-    if (classifyAttempt(item, prev, sentence, others).fixed) {
-      aiFixed = await aiConfirmFix({
-        code: item.code,
-        original: item.original,
-        correction: item.correction,
-        before: prev,
-        after: sentence,
-      });
-    }
-  }
   return store.transact((db) => {
     const unit = getUnit(db, unitId);
     const student = getStudent(db, studentId);
@@ -474,7 +426,7 @@ async function grammarAttempt(studentId: string, unitId: string, itemId: string,
     const it = w.items!.find((i) => i.id === itemId) ?? fail(404, "고칠 문장을 찾을 수 없어요.");
     checkResubmit(it, w.segments![it.segmentIndex].text, sentence);
     const t = nowIso();
-    const outcome = applyAttempt({ segments: w.segments!, items: w.items! }, itemId, sentence, langOf(w), t, aiFixed);
+    const outcome = applyAttempt({ segments: w.segments!, items: w.items! }, itemId, sentence, langOf(w), t);
     w.text = joinSegments(w.prefix ?? "", w.segments!);
     w.lastActivityAt = t;
     return { view: buildStudentView(student, unit, w), message: outcome.message, ok: outcome.verdict.fixed };
@@ -645,8 +597,6 @@ function scoringRow(db: DB, unit: Unit, s: Student) {
           rubric: sug.rubric,
           total: rubricTotal(sug.rubric),
           band: bandFor(rubricTotal(sug.rubric)),
-          source: sug.source,
-          aiLabel: sug.source === "ai" ? (aiProviderLabel(sug.aiProvider ?? null) ?? "AI") : null,
           structure: sug.structure.checks,
           comment: sug.structure.commentKo ?? null,
           targetErrors: sug.targetErrors.map((e) => ({ code: e.code, label: itemLabel({ kind: "target", code: e.code }), original: e.original, correction: e.correction })),
@@ -853,19 +803,15 @@ export async function teacherUnitAction(unitId: string, body: Record<string, unk
       return { message: "초고를 저장했어요." };
     }
     case "suggest": {
-      const db = await store.read();
-      getUnit(db, unitId);
-      const targets = db.works.filter(
-        (w) => w.unitId === unitId && w.draft && (studentId ? w.studentId === studentId : !w.suggested),
-      );
-      const results = await mapLimit(targets, 4, async (w) => ({ id: w.id, draft: w.draft, analysis: await analyzeText(w.draft) }));
-      await store.transact((db2) => {
-        for (const r of results) {
-          const w = db2.works.find((x) => x.id === r.id);
-          if (w && w.draft === r.draft) w.suggested = r.analysis;
-        }
+      const count = await store.transact((db) => {
+        getUnit(db, unitId);
+        const targets = db.works.filter(
+          (w) => w.unitId === unitId && w.draft && (studentId ? w.studentId === studentId : !w.suggested),
+        );
+        for (const w of targets) w.suggested = analyzeDraftRules(w.draft);
+        return targets.length;
       });
-      return { message: `${results.length}명의 초고를 분석했어요.`, count: results.length };
+      return { message: `${count}명의 초고를 분석했어요.`, count };
     }
     case "saveRubric": {
       const rubric = validRubric(body.rubric);
