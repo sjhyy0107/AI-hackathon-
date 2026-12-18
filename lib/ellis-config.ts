@@ -405,7 +405,8 @@ export const UNIT_TEMPLATES = [
 /*  둘 다 없으면 규칙 기반 데모 모드                                      */
 /* ------------------------------------------------------------------ */
 export const AI = {
-  timeoutMs: 45000,
+  /** AI 응답을 기다리는 최대 시간(ms). 넘기면 규칙 기반 피드백으로 바로 처리 */
+  timeoutMs: 12000,
   claude: {
     label: "Claude",
     defaultModel: "claude-sonnet-4-5",
